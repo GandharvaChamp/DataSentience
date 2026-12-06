@@ -6,7 +6,8 @@ import { Empty, HealthGauge, PageHeader, Panel, Pill, StateBadge, StatusBadge, S
 import { MetricChart } from "@/components/charts";
 import { apiGet } from "@/lib/api";
 import { fmtAgo, fmtDate, scoreColor, usd } from "@/lib/format";
-import type { DepRef, EquipmentDetail } from "@/lib/types";
+import type { DepRef, EquipmentDetail, ImportedReading } from "@/lib/types";
+import { SeriesChart } from "@/components/charts";
 
 const RISK_TONE: Record<string, string> = { low: "ok", medium: "warning", high: "critical", critical: "critical" };
 
@@ -23,6 +24,24 @@ const DepList = ({ items, icon, empty }: { items: DepRef[]; icon: React.ReactNod
     ))}
   </div>
 );
+
+const PALETTE = ["#06B6D4", "#A78BFA", "#F59E0B", "#10B981", "#F43F5E"];
+
+function ImportedReadings({ id }: { id: string }) {
+  const { data: meta } = useMeta();
+  const { data: rows = [] } = useQuery({ queryKey: ["imported-readings", id], queryFn: () => apiGet<ImportedReading[]>(`/equipment/${id}/imported-readings`) });
+  if (!rows.length) return null;
+  const metrics = [...new Set(rows.map((r) => r.metric))];
+  const byTs = new Map<string, Record<string, unknown>>();
+  rows.forEach((r) => byTs.set(r.ts, { ...(byTs.get(r.ts) ?? { ts: r.ts }), [r.metric]: r.value }));
+  return (
+    <Panel title={`Imported readings · ${rows.length} points · ${fmtDate(rows[0].ts)} to ${fmtDate(rows[rows.length - 1].ts)}`} testId="equipment-imported-readings">
+      <SeriesChart data={[...byTs.values()]} height={220} dated
+        lines={metrics.map((m, i) => ({ key: m, name: `${meta?.metrics[m]?.label ?? m} (${meta?.metrics[m]?.unit ?? ""})`, color: PALETTE[i % PALETTE.length] }))} />
+      <p className="mt-2 text-[11px] text-slate-500">Uploaded by an administrator from CSV. Shown for reference only; live health and alerts use the simulated feed.</p>
+    </Panel>
+  );
+}
 
 export default function EquipmentPage() {
   const { id = "" } = useParams();
@@ -97,6 +116,7 @@ export default function EquipmentPage() {
           </div>
         </Panel>
       </div>
+      <ImportedReadings id={id} />
     </div>
   );
 }

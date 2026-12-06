@@ -12,6 +12,8 @@ class FacilityIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     location: str = ""
     lighting_kw: float = 10
+    carbon_kg_per_kwh: float = Field(default=0.4, ge=0, le=2)
+    energy_price_usd: float = Field(default=0.12, ge=0, le=5)
 
 
 class EquipmentIn(BaseModel):
@@ -61,6 +63,7 @@ class StatusIn(BaseModel):
 class DraftIn(BaseModel):
     vendor_id: str
     work_order_id: str | None = None
+    use_ai: bool = True
 
 
 class EmailEditIn(BaseModel):
@@ -94,8 +97,27 @@ class WorkOrderPatch(BaseModel):
     scheduled_for: str | None = None
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(max_length=4000)
+
+
 class AssistantIn(BaseModel):
     message: str = Field(min_length=1, max_length=500)
+    history: list[ChatTurn] = Field(default=[], max_length=10)
+
+
+ReportKind = Literal["incidents", "work_orders", "pue", "energy"]
+
+
+class ScheduleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kinds: list[ReportKind] = Field(min_length=1)
+    frequency: Literal["daily", "weekly"] = "weekly"
+    weekday: int = Field(default=0, ge=0, le=6)  # 0 = Monday (used when weekly)
+    hour: int = Field(default=7, ge=0, le=23)    # UTC
+    recipient_ids: list[str] = Field(min_length=1, max_length=50)
+    active: bool = True
 
 
 class OnCallIn(BaseModel):

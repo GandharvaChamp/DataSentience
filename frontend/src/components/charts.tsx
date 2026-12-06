@@ -1,15 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { apiGet } from "@/lib/api";
-import { fmtClock } from "@/lib/format";
+import { fmtClock, fmtTime } from "@/lib/format";
 import type { Forecast, Reading, ThresholdRef } from "@/lib/types";
 
 const AXIS = { stroke: "#475569", fontSize: 11, tickLine: false, axisLine: false } as const;
 const TT = { contentStyle: { background: "#1A2234", border: "1px solid #334155", borderRadius: 6, fontSize: 12 }, labelStyle: { color: "#94A3B8" } };
 
-export function SeriesChart({ data, lines, height = 220, testId }: {
-  data: Record<string, unknown>[]; lines: { key: string; color: string; name: string }[]; height?: number; testId?: string;
+export function SeriesChart({ data, lines, height = 220, testId, dated = false }: {
+  data: Record<string, unknown>[]; lines: { key: string; color: string; name: string }[]; height?: number; testId?: string; dated?: boolean;
 }) {
+  const tick = (v: string) => (dated ? fmtTime(v).slice(0, 6) : fmtClock(v));
   return (
     <div data-testid={testId} style={{ height }}>
       <ResponsiveContainer width="100%" height="100%">
@@ -23,9 +24,9 @@ export function SeriesChart({ data, lines, height = 220, testId }: {
             ))}
           </defs>
           <CartesianGrid stroke="#1E293B" vertical={false} />
-          <XAxis dataKey="ts" tickFormatter={(v: string) => fmtClock(v)} {...AXIS} minTickGap={40} />
+          <XAxis dataKey="ts" tickFormatter={tick} {...AXIS} minTickGap={40} />
           <YAxis {...AXIS} domain={["auto", "auto"]} width={52} />
-          <Tooltip {...TT} labelFormatter={(l: string) => fmtClock(l)} />
+          <Tooltip {...TT} labelFormatter={(l: string) => (dated ? fmtTime(l) : fmtClock(l))} />
           {lines.map((l) => (
             <Area key={l.key} type="monotone" dataKey={l.key} name={l.name} stroke={l.color} strokeWidth={1.8} fill={`url(#g-${l.key})`} isAnimationActive={false} dot={false} />
           ))}

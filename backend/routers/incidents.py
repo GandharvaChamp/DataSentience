@@ -3,7 +3,10 @@ from html import escape
 
 from fastapi import APIRouter, Depends, HTTPException
 
+import logging
+
 from emailer import EMAIL_FROM_NAME, send_email
+from lib import ai
 from lib.auth import APPROVERS, STAFF, require_role
 from lib.catalog import METRICS
 from lib.db import db
@@ -12,6 +15,7 @@ from lib.util import audit, iso, new_id, now, parse, timeline
 from models.schemas import DecisionIn, DraftIn, EmailEditIn, ReplyIn, ResolveIn, StatusIn
 
 router = APIRouter()
+logger = logging.getLogger("incidents")
 P = {"_id": 0}
 staff = require_role(*STAFF)
 
@@ -127,6 +131,54 @@ async def resolve(iid: str, body: ResolveIn, member: dict = Depends(staff)):
     return {"ok": True}
 
 
+# ---------- AI explanation (writes text only; the ranking and confidences stay rule-based) ----------
+EXPLAIN_SYSTEM = ai.GROUNDING + (
+    " Explain an incident's likely root cause to data-center operators in plain, specific language. "
+    "Return ONLY a JSON object with keys: summary (3-5 sentences: what happened, where, how severe, current status), "
+    "why_top_cause (2-4 sentences tying the top cause to its evidence readings vs normal and to the dependency chain), "
+    "alternatives (1-3 sentences on why the other candidate causes rank lower), "
+    "recommendation_notes (list of {id, why}: one short sentence per recommendation id given, explaining why it helps), "
+    "watch_next (1-2 sentences: which readings to watch and what would change the diagnosis).")
+
+
+def _ctx(inc: dict, fac: dict, eqs: list, alerts: list, recs: list) -> dict:
+    return {"incident": {k: inc.get(k) for k in ("number", "title", "severity", "status", "created_at", "sla_due")},
+            "facility": {"code": fac.get("code"), "name": fac.get("name"), "location": fac.get("location")},
+            "equipment": [{"tag": e["tag"], "type": e["type"], "name": e["name"], "model": e.get("model"), "status": e.get("status"),
+                           "health": e.get("health"), "latest_readings": e.get("last")} for e in eqs],
+            "alerts": [{"message": a["message"], "severity": a["severity"], "status": a["status"]} for a in alerts[:12]],
+            "ranked_causes": [{"label": c["label"], "confidence_pct": c["confidence"], "evidence": c["evidence"]} for c in inc["root_causes"]],
+            "analysis_steps": [{"title": st["title"], "detail": st["detail"]} for st in inc.get("analysis_steps") or []],
+            "recommendations": [{"id": r["id"], "action": r["action"], "priority": r["priority"], "effort": r["effort"],
+                                 "status": r["status"]} for r in recs]}
+
+
+@router.post("/incidents/{iid}/ai-explanation")
+async def ai_explanation(iid: str, member: dict = Depends(staff)):
+    inc = await _incident(iid)
+    if not inc["root_causes"]:
+        raise HTTPException(409, "The analysis has not ranked any causes yet")
+    fac = await db.facilities.find_one({"id": inc["facility_id"]}, P) or {}
+    eqs = await db.equipment.find({"id": {"$in": inc["equipment_ids"]}}, {**P, "baseline": 0}).to_list(50)
+    alerts = await db.alerts.find({"id": {"$in": inc["alert_ids"]}}, P).sort("created_at", 1).to_list(50)
+    recs = await db.recommendations.find({"incident_id": iid, "status": {"$ne": "superseded"}}, P).sort("priority", 1).to_list(20)
+    try:
+        out = await ai.complete_json(EXPLAIN_SYSTEM, "Context:\n" + ai.dumps(_ctx(inc, fac, eqs, alerts, recs)))
+    except Exception as e:
+        logger.warning("AI explanation failed: %s", e)
+        raise HTTPException(503, "The AI explanation is unavailable right now. The rule-based analysis below is unaffected.")
+    notes = {n.get("id"): str(n.get("why", ""))[:400] for n in out.get("recommendation_notes") or [] if isinstance(n, dict)}
+    expl = {k: str(out.get(k) or "")[:2000] for k in ("summary", "why_top_cause", "alternatives", "watch_next")}
+    expl.update(model=ai.model_name(), generated_at=iso(), by=member.get("name"), analysis_at=inc.get("analysis_at"),
+                top_cause=inc["root_causes"][0]["label"])
+    await db.incidents.update_one({"id": iid}, {"$set": {"ai_explanation": expl}})
+    for r in recs:
+        if notes.get(r["id"]):
+            await db.recommendations.update_one({"id": r["id"]}, {"$set": {"ai_note": notes[r["id"]]}})
+    await timeline(iid, "ai_explanation", "AI explanation written", f"{ai.model_name()} · requested by {member.get('name')}")
+    return expl
+
+
 # ---------- recommendations ----------
 @router.post("/recommendations/{rid}/decide")
 async def decide(rid: str, body: DecisionIn, member: dict = Depends(staff)):
@@ -169,6 +221,33 @@ def _render_body(inc: dict, fac: dict, vendor: dict, eqs: list, alerts: list, re
     return "\n".join(lines)
 
 
+EMAIL_SYSTEM = ai.GROUNDING + (
+    " Write a clear, courteous service-request email from the data-center operations team to an equipment vendor. "
+    "Plain text only (no markdown, no links, no attachments mentioned). Never ask for passwords, payment or account details. "
+    "Include: greeting by contact name, incident number and facility, affected equipment (tag, name, model), observed symptoms, "
+    "likely root cause with its confidence %, the approved actions requested, the work order and schedule if given, "
+    "the response time expected (SLA hours), and a sign-off with the sender name and facility operations team. "
+    "Return ONLY a JSON object: {\"subject\": string under 120 chars, \"body\": string}.")
+
+
+async def _ai_email(inc, fac, vendor, eqs, alerts, recs, wo, sender) -> tuple[str, str]:
+    ctx = {"vendor": {"name": vendor["name"], "contact_name": vendor.get("contact_name"), "sla_hours": vendor.get("sla_hours", 8)},
+           "incident": {"number": inc["number"], "title": inc["title"], "severity": inc["severity"]},
+           "facility": {"code": fac["code"], "name": fac["name"], "location": fac.get("location")},
+           "equipment": [{"tag": e["tag"], "name": e["name"], "model": e.get("model")} for e in eqs],
+           "symptoms": [a["message"] for a in alerts[:8]],
+           "likely_cause": ({"label": inc["root_causes"][0]["label"], "confidence_pct": inc["root_causes"][0]["confidence"]}
+                            if inc["root_causes"] else None),
+           "approved_actions": [r["action"] for r in recs],
+           "work_order": ({"number": f"WO-{wo['number']}", "scheduled_for_utc": wo["scheduled_for"][:16].replace("T", " ")} if wo else None),
+           "sender": sender}
+    out = await ai.complete_json(EMAIL_SYSTEM, "Context:\n" + ai.dumps(ctx))
+    subject, text = str(out.get("subject") or "").strip()[:200], str(out.get("body") or "").strip()[:8000]
+    if not subject or not text:
+        raise ValueError("empty AI draft")
+    return subject, text
+
+
 @router.post("/incidents/{iid}/emails")
 async def draft_email(iid: str, body: DraftIn, member: dict = Depends(staff)):
     inc = await _incident(iid)
@@ -183,14 +262,25 @@ async def draft_email(iid: str, body: DraftIn, member: dict = Depends(staff)):
     alerts = await db.alerts.find({"id": {"$in": inc["alert_ids"]}}, P).sort("created_at", 1).to_list(50)
     wo = await db.work_orders.find_one({"id": body.work_order_id, "incident_id": iid}, P) if body.work_order_id else None
     main_tag = eqs[0]["tag"] if eqs else "equipment"
+    sender = member.get("name") or member.get("email", "")
+    subject = f"Service request: {main_tag} — Incident #{inc['number']} ({fac['code']})"
+    text = _render_body(inc, fac, vendor, eqs, alerts, recs, wo, sender)
+    ai_written, ai_note = False, None
+    if body.use_ai and ai.enabled():
+        try:
+            subject, text = await _ai_email(inc, fac, vendor, eqs, alerts, recs, wo, sender)
+            ai_written = True
+        except Exception as e:  # the fixed template is always there to fall back on
+            logger.warning("AI email draft failed: %s", e)
+            ai_note = "The AI draft was unavailable, so the standard template was used."
     doc = {"id": new_id(), "incident_id": iid, "incident_number": inc["number"], "vendor_id": vendor["id"],
            "vendor_name": vendor["name"], "to": vendor["email"], "work_order_id": wo["id"] if wo else None,
-           "subject": f"Service request: {main_tag} — Incident #{inc['number']} ({fac['code']})",
-           "body": _render_body(inc, fac, vendor, eqs, alerts, recs, wo, member.get("name") or member.get("email", "")),
-           "status": "draft", "created_by": member.get("name"), "created_at": iso(), "sent_at": None, "sla_due": None,
+           "subject": subject, "body": text, "ai_written": ai_written, "ai_model": ai.model_name() if ai_written else None,
+           "ai_note": ai_note, "status": "draft", "created_by": member.get("name"), "created_at": iso(), "sent_at": None, "sla_due": None,
            "replies": []}
     await db.vendor_emails.insert_one(dict(doc))
-    await timeline(iid, "email_drafted", f"Vendor email drafted for {vendor['name']}", f"By {member.get('name')}")
+    await timeline(iid, "email_drafted", f"Vendor email drafted for {vendor['name']}",
+                   f"By {member.get('name')}" + (f" · written by AI ({ai.model_name()})" if ai_written else " · standard template"))
     return doc
 
 
@@ -236,7 +326,8 @@ async def send_vendor_email(eid: str, member: dict = Depends(require_role(*APPRO
     await timeline(em["incident_id"], "email_sent", f"Email sent to {vendor['name']}",
                    f"To {vendor['email']} by {member.get('name')}. SLA due {sla_due[:16].replace('T', ' ')} UTC")
     await audit(member, "vendor_email_sent", vendor["name"], em["subject"])
-    return {**em, "status": "sent", "sent_at": iso(sent), "sla_due": sla_due, "provider_id": provider_id, "to": vendor["email"]}
+    return {**em, "status": "sent", "sent_at": iso(sent), "sla_due": sla_due, "sent_by": member.get("name"),
+            "provider_id": provider_id, "email_id": provider_id, "to": vendor["email"]}
 
 
 @router.post("/emails/{eid}/reply")

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from lib.auth import APPROVERS, STAFF, current_member, require_role
 from lib.catalog import METRICS, TYPE_LABELS
 from lib.db import db
-from lib import kb, notify
+from lib import kb, notify, reports
 from lib.engine import RECS, facility_scores, load_thresholds
 from lib.util import audit, iso, new_id, next_seq, now, parse, timeline
 from models.schemas import AssistantIn, VendorIn, WorkOrderIn, WorkOrderPatch
@@ -202,46 +202,19 @@ async def notifications_seen(member: dict = Depends(current_member)):
 
 
 # ---------- reports ----------
-def _range(start: str | None, end: str | None) -> tuple[str, str]:
-    return start or iso(now() - timedelta(days=30)), end or iso()
-
-
 @router.get("/reports/incidents")
 async def report_incidents(start: str | None = None, end: str | None = None, _: dict = Depends(require_role(*APPROVERS))):
-    s, e = _range(start, end)
-    codes = {f["id"]: f["code"] async for f in db.facilities.find({}, {"id": 1, "code": 1})}
-    rows = await db.incidents.find({"created_at": {"$gte": s, "$lte": e}}, {**P, "analysis_steps": 0}).sort("created_at", -1).to_list(2000)
-    out = []
-    for i in rows:
-        dur = ((parse(i["resolved_at"]) - parse(i["created_at"])).total_seconds() / 3600) if i.get("resolved_at") else None
-        out.append({"number": i["number"], "facility": codes.get(i["facility_id"], ""), "title": i["title"], "severity": i["severity"],
-                    "status": i["status"], "created_at": i["created_at"], "resolved_at": i.get("resolved_at"),
-                    "hours_to_resolve": round(dur, 1) if dur is not None else None,
-                    "root_cause": i["root_causes"][0]["label"] if i["root_causes"] else "",
-                    "cause_confirmed": (i.get("resolution") or {}).get("confirmed")})
-    return out
+    return await reports.incidents(*reports.date_range(start, end))
 
 
 @router.get("/reports/work-orders")
 async def report_work_orders(start: str | None = None, end: str | None = None, _: dict = Depends(require_role(*APPROVERS))):
-    s, e = _range(start, end)
-    rows = await db.work_orders.find({"scheduled_for": {"$gte": s, "$lte": e}}, P).sort("scheduled_for", -1).to_list(2000)
-    return [{"number": w["number"], "title": w["title"], "equipment": w["equipment_tag"], "kind": w["kind"], "priority": w["priority"],
-             "status": w["status"], "assignee": w["assignee_name"], "scheduled_for": w["scheduled_for"],
-             "cost_estimate": w.get("cost_estimate") or 0, "cost_actual": w.get("cost_actual")} for w in rows]
+    return await reports.work_orders(*reports.date_range(start, end))
 
 
 @router.get("/reports/pue")
 async def report_pue(start: str | None = None, end: str | None = None, _: dict = Depends(require_role(*APPROVERS))):
-    s, e = _range(start, end)
-    facs = await db.facilities.find({}, P).to_list(100)
-    by_day: dict[str, dict] = {}
-    for f in facs:
-        pipeline = [{"$match": {"facility_id": f["id"], "ts": {"$gte": s, "$lte": e}}},
-                    {"$group": {"_id": {"$substr": ["$ts", 0, 10]}, "pue": {"$avg": "$pue"}, "it": {"$avg": "$it_kw"}}}]
-        async for row in db.facility_readings.aggregate(pipeline):
-            by_day.setdefault(row["_id"], {"date": row["_id"]})[f["code"]] = round(row["pue"], 3)
-    return {"facilities": [f["code"] for f in facs], "rows": sorted(by_day.values(), key=lambda r: r["date"])}
+    return await reports.pue(*reports.date_range(start, end))
 
 
 # ---------- operations assistant (rule-based) ----------
@@ -251,7 +224,12 @@ HELP = ("I can answer: “current PUE for DC-A”, “health of DC-B”, “high
 
 @router.post("/assistant")
 async def assistant(body: AssistantIn, _: dict = Depends(staff)):
-    q = body.message.strip()
+    """Rule-based answer (also the fallback and the lookup step for the AI assistant)."""
+    return await rule_answer(body.message)
+
+
+async def rule_answer(message: str) -> dict:
+    q = message.strip()
     ql = q.lower()
     facs = await db.facilities.find({}, P).to_list(100)
     fac = next((f for f in facs if f["code"].lower() in ql or f["code"].lower().replace("-", "") in ql.replace("-", "").replace(" ", "")), None)

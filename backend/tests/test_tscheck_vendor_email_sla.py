@@ -8,7 +8,11 @@ from datetime import timedelta
 
 import pytest
 
-SERVERCARE_VENDOR_ID = "e407651f-b8ec-4f73-974c-6bebdf363eb8"
+def _servercare_vendor_id(client, h):
+    vendors = client.get("/vendors", headers=h).json()
+    v = next((v for v in vendors if v["name"] == "ServerCare Hardware"), None)
+    assert v is not None, "ServerCare Hardware vendor not found (reseed changed vendor list?)"
+    return v["id"]
 
 
 def _incident_8(client, h):
@@ -26,6 +30,7 @@ def _approved_p1(detail):
 @pytest.fixture
 def created_work_order(client, auth_tokens):
     manager_h = {"Authorization": f"Bearer {auth_tokens['manager']['token']}"}
+    servercare_vendor_id = _servercare_vendor_id(client, manager_h)
     inc8, detail = _incident_8(client, manager_h)
     p1 = _approved_p1(detail)
     if not p1:
@@ -38,7 +43,7 @@ def created_work_order(client, auth_tokens):
     sched = __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + timedelta(days=1)
     body = {"title": "tscheck-vendor-flow: replace SRV-06 fan module", "equipment_id": equipment_id,
             "incident_id": inc8["id"], "recommendation_id": p1["id"], "kind": "reactive", "priority": "P1",
-            "assignee_type": "vendor", "assignee_id": SERVERCARE_VENDOR_ID, "scheduled_for": sched.isoformat()}
+            "assignee_type": "vendor", "assignee_id": servercare_vendor_id, "scheduled_for": sched.isoformat()}
     r = client.post("/work-orders", json=body, headers=manager_h)
     assert r.status_code == 200, f"create work order failed: {r.status_code} {r.text[:300]}"
     return inc8, r.json()
@@ -53,13 +58,14 @@ def test_manager_creates_vendor_work_order(created_work_order):
 def test_draft_edit_send_email_and_operator_blocked(client, auth_tokens, created_work_order):
     manager_h = {"Authorization": f"Bearer {auth_tokens['manager']['token']}"}
     operator_h = {"Authorization": f"Bearer {auth_tokens['operator']['token']}"}
+    servercare_vendor_id = _servercare_vendor_id(client, manager_h)
     inc8, wo = created_work_order
 
     # reuse an existing draft for this incident/vendor if present, else draft one
     existing = client.get(f"/incidents/{inc8['id']}", headers=manager_h).json()
-    draft = next((e for e in existing["emails"] if e["status"] == "draft" and e["vendor_id"] == SERVERCARE_VENDOR_ID), None)
+    draft = next((e for e in existing["emails"] if e["status"] == "draft" and e["vendor_id"] == servercare_vendor_id), None)
     if not draft:
-        r = client.post(f"/incidents/{inc8['id']}/emails", json={"vendor_id": SERVERCARE_VENDOR_ID, "work_order_id": wo["id"]},
+        r = client.post(f"/incidents/{inc8['id']}/emails", json={"vendor_id": servercare_vendor_id, "work_order_id": wo["id"]},
                         headers=manager_h)
         assert r.status_code == 200, f"draft email failed: {r.status_code} {r.text[:300]}"
         draft = r.json()

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth, UserButton } from "@clerk/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, BarChart3, BookOpen, Bot, Building2, CalendarDays, FlaskConical, LayoutDashboard, Menu, Settings, Siren, Truck, Wrench } from "lucide-react";
+import { Activity, BarChart3, BookOpen, Bot, Building2, CalendarDays, FlaskConical, LayoutDashboard, Leaf, Menu, Settings, Siren, Truck, Wrench } from "lucide-react";
 import AssistantDrawer from "@/components/AssistantDrawer";
 import { FacilityProvider, useFacility, useMe } from "@/components/FacilityContext";
 import NotificationBell from "@/components/NotificationBell";
@@ -20,6 +20,7 @@ const NAV: { to: string; label: string; icon: typeof Activity; show: (r?: Role) 
   { to: "/maintenance", label: "Maintenance", icon: CalendarDays, show: () => true },
   { to: "/vendors", label: "Vendors", icon: Truck, show: can.dashboard },
   { to: "/knowledge", label: "Manuals & SOPs", icon: BookOpen, show: can.dashboard },
+  { to: "/energy", label: "Energy & Carbon", icon: Leaf, show: can.reports },
   { to: "/what-if", label: "What-If Simulator", icon: FlaskConical, show: can.reports },
   { to: "/reports", label: "Reports", icon: BarChart3, show: can.reports },
   { to: "/admin", label: "Admin", icon: Settings, show: can.admin },

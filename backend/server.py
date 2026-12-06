@@ -20,7 +20,7 @@ except ModuleNotFoundError:  # launched from inside backend/ as `server`
 from lib.auth import move_retired_roles  # noqa: E402
 from lib.engine import sim_loop  # noqa: E402
 from lib.seed_data import seed  # noqa: E402
-from routers import extras, incidents, ops, work  # noqa: E402
+from routers import extras, incidents, insights, ops, work  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -53,6 +53,7 @@ api_router.include_router(ops.router)
 api_router.include_router(incidents.router)
 api_router.include_router(work.router)
 api_router.include_router(extras.router)
+api_router.include_router(insights.router)
 
 app.add_middleware(
     CORSMiddleware,

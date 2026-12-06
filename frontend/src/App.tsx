@@ -10,6 +10,7 @@ import type { Role } from "@/lib/types";
 import Admin from "@/pages/Admin";
 import { SignInPage, SignUpPage } from "@/pages/AuthPages";
 import Dashboard from "@/pages/Dashboard";
+import EnergyPage from "@/pages/Energy";
 import EquipmentPage from "@/pages/Equipment";
 import FacilityPage from "@/pages/Facility";
 import IncidentDetail from "@/pages/IncidentDetail";
@@ -52,6 +53,7 @@ export default function App() {
           <Route path="/maintenance" element={<Maintenance />} />
           <Route path="/vendors" element={<Gate allow={can.dashboard}><Vendors /></Gate>} />
           <Route path="/knowledge" element={<Gate allow={can.dashboard}><Knowledge /></Gate>} />
+          <Route path="/energy" element={<Gate allow={can.dashboard}><EnergyPage /></Gate>} />
           <Route path="/what-if" element={<Gate allow={can.reports}><WhatIf /></Gate>} />
           <Route path="/reports" element={<Gate allow={can.reports}><Reports /></Gate>} />
           <Route path="/admin" element={<Gate allow={can.admin}><Admin /></Gate>} />

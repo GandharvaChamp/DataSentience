@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CheckCircle2, ChevronRight, Mail, Pause, Play, SkipForward, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronRight, Mail, Pause, Play, RefreshCw, SkipForward, Sparkles, XCircle } from "lucide-react";
 import { useMe, useMeta } from "@/components/FacilityContext";
 import { Empty, PageHeader, Panel, Pill, StateBadge, StatusBadge, SyntheticBadge } from "@/components/ds";
 import { MetricChart } from "@/components/charts";
 import WorkOrderDialog, { type WoDefaults } from "@/components/WorkOrderDialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,12 +17,56 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { apiGet, apiPost, apiPut, errorMessage } from "@/lib/api";
 import { can, fmtAgo, fmtTime, usd } from "@/lib/format";
-import type { IncidentDetail as Detail, Recommendation, TimelineEvent, Vendor, VendorEmail } from "@/lib/types";
+import type { AiExplanation, AiStatus, IncidentDetail as Detail, Recommendation, TimelineEvent, Vendor, VendorEmail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function useInvalidate() {
   const qc = useQueryClient();
   return () => ["incident", "timeline", "incidents", "notifications", "work-orders", "dashboard"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+}
+
+function useAiStatus() {
+  return useQuery({ queryKey: ["ai-status"], queryFn: () => apiGet<AiStatus>("/ai/status"), staleTime: 5 * 60_000 });
+}
+
+function Section({ label, text, testId }: { label: string; text: string; testId: string }) {
+  if (!text) return null;
+  return <div><div className="text-[11px] uppercase tracking-wider text-violet-300/80">{label}</div><p className="mt-1 text-sm leading-relaxed text-slate-200" data-testid={testId}>{text}</p></div>;
+}
+
+function AiExplanationPanel({ d }: { d: Detail }) {
+  const inv = useInvalidate();
+  const { data: ai } = useAiStatus();
+  const ex = d.incident.ai_explanation;
+  const gen = useMutation({
+    mutationFn: () => apiPost<AiExplanation>(`/incidents/${d.incident.id}/ai-explanation`),
+    onSuccess: () => { toast.success("AI explanation written"); inv(); }, onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (!d.incident.root_causes.length) return null;
+  const outdated = !!ex && (ex.top_cause !== d.incident.root_causes[0]?.label);
+  return (
+    <Panel testId="ai-explanation-panel" className="border-violet-900/50 bg-gradient-to-br from-violet-950/25 to-panel"
+      title={<span className="flex items-center gap-2"><Sparkles className="size-3.5 text-violet-300" /> AI explanation</span>}
+      action={<Button size="sm" variant="outline" disabled={gen.isPending || ai?.enabled === false} onClick={() => gen.mutate()} data-testid="ai-explanation-generate-button">
+        {gen.isPending ? <><RefreshCw className="size-3.5 animate-spin" /> Writing…</> : ex ? <><RefreshCw className="size-3.5" /> Rewrite</> : <><Sparkles className="size-3.5" /> Explain with AI</>}
+      </Button>}>
+      {!ex ? (
+        <p className="text-sm text-slate-400" data-testid="ai-explanation-empty">
+          {ai?.enabled === false ? "AI is not configured, so only the rule-based analysis is shown." :
+            "Get a plain-language write-up of what happened, why the top cause fits the evidence, and what to watch next. The ranking and confidence stay rule-based."}
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {outdated && <div className="rounded border border-amber-800/50 bg-amber-950/30 px-2.5 py-1.5 text-xs text-amber-200" data-testid="ai-explanation-outdated">The analysis has changed since this was written. Rewrite it to match the new top cause.</div>}
+          <Section label="What happened" text={ex.summary} testId="ai-explanation-summary" />
+          <Section label="Why this cause" text={ex.why_top_cause} testId="ai-explanation-why" />
+          <Section label="Other causes" text={ex.alternatives} testId="ai-explanation-alternatives" />
+          <Section label="Watch next" text={ex.watch_next} testId="ai-explanation-watch" />
+          <div className="font-mono text-[10px] text-slate-500" data-testid="ai-explanation-meta">Written by AI ({ex.model}) {fmtAgo(ex.generated_at)}{ex.by ? ` · requested by ${ex.by}` : ""} · check it against the evidence before acting</div>
+        </div>
+      )}
+    </Panel>
+  );
 }
 
 function RootCausePanel({ d }: { d: Detail }) {
@@ -98,6 +143,7 @@ function Recommendations({ d, onCreateWo }: { d: Detail; onCreateWo: (r: Recomme
                 <span className="ml-auto"><StateBadge state={r.status} testId="recommendation-status" /></span>
               </div>
               <div className="mt-2 text-sm text-slate-100">{r.action}</div>
+              {r.ai_note && <div className="mt-1.5 flex gap-1.5 text-xs text-violet-200/90" data-testid="recommendation-ai-note"><Sparkles className="mt-0.5 size-3 shrink-0 text-violet-300" />{r.ai_note}</div>}
               {r.decided_by && <div className="mt-1 text-xs text-slate-500">{r.status} by {r.decided_by} {fmtAgo(r.decided_at)}{r.reason ? ` — “${r.reason}”` : ""}</div>}
               {r.status === "pending" && !resolved && (
                 <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -146,11 +192,15 @@ function EmailCard({ em, overdue }: { em: VendorEmail; overdue: boolean }) {
     <div className="rounded-lg border border-line bg-panel p-4" data-testid={`vendor-email-${em.status}`}>
       <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
         <Mail className="size-4 text-sky-400" /><span className="font-medium">{em.vendor_name}</span><span className="font-mono text-xs text-slate-500">{em.to}</span>
+        {em.ai_written ? <span className="inline-flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-violet-300" data-testid="vendor-email-ai-badge"><Sparkles className="size-3" /> AI draft · {em.ai_model}</span>
+          : <span className="rounded bg-slate-700/50 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-400" data-testid="vendor-email-template-badge">Template</span>}
         <span className="ml-auto flex items-center gap-2"><StateBadge state={em.status} testId="vendor-email-status" />
           {em.sla_due && em.status === "sent" && <Pill tone={overdue ? "critical" : "info"} testId="vendor-email-sla">{overdue ? "SLA overdue" : `SLA due ${fmtTime(em.sla_due)}`}</Pill>}</span>
       </div>
+      {em.ai_note && em.status === "draft" && <div className="mb-3 rounded border border-amber-800/50 bg-amber-950/30 px-2.5 py-1.5 text-xs text-amber-200" data-testid="vendor-email-ai-note">{em.ai_note}</div>}
       {em.status === "draft" ? (
         <div className="space-y-3">
+          {em.ai_written && <div className="text-xs text-slate-400">Read the AI draft carefully and edit anything that's wrong. Nothing is sent until a manager or admin approves it.</div>}
           <div className="grid gap-1.5"><Label>Subject</Label><Input value={subject} onChange={(e) => setSubject(e.target.value)} data-testid="email-subject-input" /></div>
           <div className="grid gap-1.5"><Label>Message</Label><Textarea rows={16} value={body} onChange={(e) => setBody(e.target.value)} className="font-mono text-xs leading-relaxed" data-testid="email-body-input" /></div>
           <div className="flex flex-wrap items-center gap-2">
@@ -164,7 +214,15 @@ function EmailCard({ em, overdue }: { em: VendorEmail; overdue: boolean }) {
         <div className="space-y-3">
           <div className="text-sm font-medium">{em.subject}</div>
           <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md border border-line bg-page p-3 font-mono text-xs text-slate-300">{em.body}</pre>
-          <div className="text-xs text-slate-500">Sent {fmtTime(em.sent_at)}</div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+            <span>Sent {fmtTime(em.sent_at)}</span>
+            {em.sent_by && <span>by {em.sent_by}</span>}
+            {(em.provider_id ?? em.email_id) && (
+              <span className="font-mono text-[11px] text-slate-400" data-testid="vendor-email-delivery-id">
+                Delivery ID {em.provider_id ?? em.email_id}
+              </span>
+            )}
+          </div>
           {em.replies.map((r) => <div key={r.ts} className="rounded-md border border-emerald-900/50 bg-emerald-950/20 p-2 text-sm" data-testid="vendor-reply-entry"><div className="text-xs text-slate-500">Reply logged by {r.logged_by} · {fmtTime(r.ts)}</div>{r.note}</div>)}
           <div className="flex gap-2">
             <Input value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Log the vendor's reply (e.g. technician arriving 14:00)" data-testid="vendor-reply-input" />
@@ -181,11 +239,13 @@ function VendorTab({ d }: { d: Detail }) {
   const { data: vendors = [] } = useQuery({ queryKey: ["vendors"], queryFn: () => apiGet<Vendor[]>("/vendors") });
   const vendorWo = d.work_orders.find((w) => w.assignee_type === "vendor");
   const [vendorId, setVendorId] = useState("");
+  const { data: ai } = useAiStatus();
+  const [useAi, setUseAi] = useState(true);
   const chosen = vendorId || vendorWo?.assignee_id || "";
   const approved = d.recommendations.some((r) => r.status === "approved");
   const draft = useMutation({
-    mutationFn: () => apiPost<VendorEmail>(`/incidents/${d.incident.id}/emails`, { vendor_id: chosen, work_order_id: vendorWo?.assignee_id === chosen ? vendorWo.id : null }),
-    onSuccess: () => { toast.success("Draft created from template"); inv(); }, onError: (e) => toast.error(errorMessage(e)),
+    mutationFn: () => apiPost<VendorEmail>(`/incidents/${d.incident.id}/emails`, { vendor_id: chosen, work_order_id: vendorWo?.assignee_id === chosen ? vendorWo.id : null, use_ai: useAi && ai?.enabled !== false }),
+    onSuccess: (em) => { toast.success(em.ai_written ? "AI draft ready to review" : "Draft created from template"); inv(); }, onError: (e) => toast.error(errorMessage(e)),
   });
   return (
     <div className="space-y-4">
@@ -197,7 +257,12 @@ function VendorTab({ d }: { d: Detail }) {
                 <SelectTrigger data-testid="vendor-select"><SelectValue>{(v) => vendors.find((x) => x.id === v)?.name ?? "Select vendor"}</SelectValue></SelectTrigger>
                 <SelectContent>{vendors.map((v) => <SelectItem key={v.id} value={v.id}>{v.name} · {v.email}</SelectItem>)}</SelectContent>
               </Select></div>
-            <Button disabled={!chosen || !approved || draft.isPending} onClick={() => draft.mutate()} data-testid="vendor-email-draft-button">Draft email</Button>
+            {ai?.enabled !== false && (
+              <label className="flex h-9 items-center gap-2 text-sm text-slate-300">
+                <Checkbox checked={useAi} onCheckedChange={(v) => setUseAi(!!v)} data-testid="vendor-email-use-ai-checkbox" /> Write with AI
+              </label>
+            )}
+            <Button disabled={!chosen || !approved || draft.isPending} onClick={() => draft.mutate()} data-testid="vendor-email-draft-button">{draft.isPending ? "Drafting…" : "Draft email"}</Button>
             {!approved && <span className="text-xs text-amber-300">Approve a recommendation first.</span>}
           </div>
         </Panel>
@@ -209,7 +274,7 @@ function VendorTab({ d }: { d: Detail }) {
 }
 
 const KIND_COLOR: Record<string, string> = { detected: "bg-rose-500", alert_grouped: "bg-amber-500", incident_opened: "bg-rose-400", analysis: "bg-sky-500",
-  recommendations: "bg-violet-500", decision: "bg-emerald-500", work_order: "bg-cyan-500", email_sent: "bg-blue-500", vendor_reply: "bg-emerald-400", resolved: "bg-emerald-500" };
+  recommendations: "bg-violet-500", decision: "bg-emerald-500", work_order: "bg-cyan-500", email_sent: "bg-blue-500", ai_explanation: "bg-violet-400", vendor_reply: "bg-emerald-400", resolved: "bg-emerald-500" };
 
 function TimelineTab({ d }: { d: Detail }) {
   const { data: meta } = useMeta();
@@ -303,6 +368,7 @@ export default function IncidentDetail() {
         <TabsContent value="overview" className="mt-4">
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
             <div className="space-y-5 xl:col-span-7">
+              <AiExplanationPanel d={d} />
               <RootCausePanel d={d} />
               <Panel title="Readings" testId="incident-readings">
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

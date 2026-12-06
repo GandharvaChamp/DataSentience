@@ -50,6 +50,15 @@ INDEXES: dict[str, list[IndexModel]] = {
     "kb_chunks": [IndexModel([("text", TEXT), ("title", TEXT)], name="text", weights={"title": 3, "text": 1}),
                   IndexModel([("doc_id", ASCENDING)], name="doc")],
     "alert_emails": [IndexModel([("key", ASCENDING)], name="key", unique=True), IndexModel([("ts", DESCENDING)], name="ts")],
+    "report_schedules": [IndexModel([("id", ASCENDING)], name="id", unique=True),
+                         IndexModel([("active", ASCENDING), ("deleted", ASCENDING)], name="active")],
+    "report_runs": [IndexModel([("key", ASCENDING)], name="key", unique=True), IndexModel([("ts", DESCENDING)], name="ts")],
+    "cron_runs": [IndexModel([("run_id", ASCENDING)], name="run_id", unique=True),
+                  IndexModel([("tsd", ASCENDING)], name="ttl", expireAfterSeconds=30 * 24 * 3600)],
+    "imported_readings": [IndexModel([("equipment_id", ASCENDING), ("ts", DESCENDING)], name="eq_ts"),
+                          IndexModel([("batch_id", ASCENDING)], name="batch")],
+    "import_batches": [IndexModel([("ts", DESCENDING)], name="ts")],
+    "assistant_log": [IndexModel([("ts", DESCENDING)], name="ts")],
 }
 
 

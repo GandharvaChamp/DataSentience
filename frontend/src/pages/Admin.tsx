@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Pencil, Plus, Zap } from "lucide-react";
 import { useFacility, useMeta } from "@/components/FacilityContext";
+import ImportTab from "@/components/ImportTab";
 import { Empty, PageHeader, Panel, StateBadge, StatusBadge } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -48,21 +49,29 @@ function UsersTab() {
   );
 }
 
+type FacForm = { id?: string; code: string; name: string; location: string; lighting_kw: string; carbon: string; price: string };
+const facForm = (f?: Facility): FacForm => ({ id: f?.id, code: f?.code ?? "", name: f?.name ?? "", location: f?.location ?? "",
+  lighting_kw: String(f?.lighting_kw ?? 10), carbon: String(f?.carbon_kg_per_kwh ?? 0.4), price: String(f?.energy_price_usd ?? 0.12) });
+
 function FacilitiesTab() {
   const qc = useQueryClient();
   const { facilities } = useFacility();
-  const [edit, setEdit] = useState<{ id?: string; code: string; name: string; location: string } | null>(null);
+  const [edit, setEdit] = useState<FacForm | null>(null);
   const save = useMutation({
-    mutationFn: () => { const b = { code: edit!.code, name: edit!.name, location: edit!.location, lighting_kw: 10 }; return edit!.id ? apiPut(`/facilities/${edit!.id}`, b) : apiPost("/facilities", b); },
+    mutationFn: () => {
+      const b = { code: edit!.code, name: edit!.name, location: edit!.location, lighting_kw: Number(edit!.lighting_kw) || 10,
+        carbon_kg_per_kwh: Number(edit!.carbon), energy_price_usd: Number(edit!.price) };
+      return edit!.id ? apiPut(`/facilities/${edit!.id}`, b) : apiPost("/facilities", b); },
     onSuccess: () => { toast.success("Facility saved"); setEdit(null); qc.invalidateQueries({ queryKey: ["facilities"] }); }, onError: (e) => toast.error(errorMessage(e)),
   });
   return (
-    <Panel title="Facilities" action={<Button size="sm" onClick={() => setEdit({ code: "", name: "", location: "" })} data-testid="admin-add-facility-button"><Plus className="size-3.5" /> Add</Button>}>
+    <Panel title="Facilities" action={<Button size="sm" onClick={() => setEdit(facForm())} data-testid="admin-add-facility-button"><Plus className="size-3.5" /> Add</Button>}>
       <div className="space-y-2">
         {facilities.map((f: Facility) => (
           <div key={f.id} className="flex items-center gap-3 rounded-md border border-line px-3 py-2">
             <span className="font-mono text-sky-300">{f.code}</span><span className="flex-1">{f.name}<span className="ml-2 text-xs text-slate-500">{f.location}</span></span>
-            <Button size="icon-sm" variant="ghost" onClick={() => setEdit({ id: f.id, code: f.code, name: f.name, location: f.location })} data-testid={`admin-edit-facility-${f.code}`}><Pencil className="size-3.5" /></Button>
+            <span className="font-mono text-[11px] text-slate-500" data-testid={`admin-facility-energy-${f.code}`}>{f.carbon_kg_per_kwh ?? 0.4} kg CO₂e/kWh · ${f.energy_price_usd ?? 0.12}/kWh</span>
+            <Button size="icon-sm" variant="ghost" onClick={() => setEdit(facForm(f))} data-testid={`admin-edit-facility-${f.code}`}><Pencil className="size-3.5" /></Button>
           </div>
         ))}
       </div>
@@ -73,6 +82,12 @@ function FacilitiesTab() {
             <div className="grid gap-1.5"><Label>Code</Label><Input value={edit.code} onChange={(e) => setEdit({ ...edit, code: e.target.value })} data-testid="facility-code-input" /></div>
             <div className="grid gap-1.5"><Label>Name</Label><Input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} data-testid="facility-name-input" /></div>
             <div className="grid gap-1.5"><Label>Location</Label><Input value={edit.location} onChange={(e) => setEdit({ ...edit, location: e.target.value })} data-testid="facility-location-input" /></div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="grid gap-1.5"><Label>Lighting (kW)</Label><Input type="number" step="0.5" min="0" value={edit.lighting_kw} onChange={(e) => setEdit({ ...edit, lighting_kw: e.target.value })} data-testid="facility-lighting-input" /></div>
+              <div className="grid gap-1.5"><Label>Grid kg CO₂e/kWh</Label><Input type="number" step="0.01" min="0" max="2" value={edit.carbon} onChange={(e) => setEdit({ ...edit, carbon: e.target.value })} data-testid="facility-carbon-input" /></div>
+              <div className="grid gap-1.5"><Label>Price USD/kWh</Label><Input type="number" step="0.01" min="0" max="5" value={edit.price} onChange={(e) => setEdit({ ...edit, price: e.target.value })} data-testid="facility-price-input" /></div>
+            </div>
+            <p className="text-xs text-slate-500">The grid factor and price drive the CO₂e and cost figures on the Energy page and in reports.</p>
           </div>}
           <DialogFooter><Button disabled={!edit?.code || !edit?.name || save.isPending} onClick={() => save.mutate()} data-testid="facility-save-button">Save</Button></DialogFooter>
         </DialogContent>
@@ -275,10 +290,10 @@ function OnCallTab() {
 export default function Admin() {
   return (
     <div className="space-y-6">
-      <PageHeader title="Administration" sub="Users and roles, facilities, equipment and dependencies, alert thresholds, audit log and demo controls." />
+      <PageHeader title="Administration" sub="Users and roles, facilities, equipment and dependencies, alert thresholds, CSV import, audit log and demo controls." />
       <Tabs defaultValue="users">
         <TabsList className="flex-wrap">
-          {[["users", "Users & roles"], ["facilities", "Facilities"], ["equipment", "Equipment"], ["thresholds", "Thresholds"], ["oncall", "On-call"], ["audit", "Audit log"], ["demo", "Demo data"]].map(([v, l]) => (
+          {[["users", "Users & roles"], ["facilities", "Facilities"], ["equipment", "Equipment"], ["thresholds", "Thresholds"], ["oncall", "On-call"], ["import", "Import CSV"], ["audit", "Audit log"], ["demo", "Demo data"]].map(([v, l]) => (
             <TabsTrigger key={v} value={v} data-testid={`admin-tab-${v}`}>{l}</TabsTrigger>
           ))}
         </TabsList>
@@ -287,6 +302,7 @@ export default function Admin() {
         <TabsContent value="equipment" className="mt-4"><EquipmentTab /></TabsContent>
         <TabsContent value="thresholds" className="mt-4"><ThresholdsTab /></TabsContent>
         <TabsContent value="oncall" className="mt-4"><OnCallTab /></TabsContent>
+        <TabsContent value="import" className="mt-4"><ImportTab /></TabsContent>
         <TabsContent value="audit" className="mt-4"><AuditTab /></TabsContent>
         <TabsContent value="demo" className="mt-4"><DemoTab /></TabsContent>
       </Tabs>

@@ -92,8 +92,20 @@ def test_operator_cannot_edit_threshold(client, admin_h, operator_h):
 
 def test_admin_injects_demo_fault_and_operator_forbidden(client, admin_h, operator_h):
     equipment = client.get("/equipment", headers=admin_h).json()
-    pdu = next(e for e in equipment if e["type"] == "pdu")
-    r = client.post("/demo/faults", json={"equipment_id": pdu["id"], "kind": "pdu_overload"}, headers=admin_h)
+    pdus = [e for e in equipment if e["type"] == "pdu"]
+    pdu = None
+    r = None
+    for candidate in pdus:
+        r = client.post("/demo/faults", json={"equipment_id": candidate["id"], "kind": "pdu_overload"}, headers=admin_h)
+        if r.status_code == 200:
+            pdu = candidate
+            break
+        if r.status_code != 409:
+            break
+    assert pdu is not None, (
+        f"demo fault injection failed on all {len(pdus)} PDUs (likely all already faulted from a prior run): "
+        f"{r.status_code if r is not None else 'n/a'} {r.text[:300] if r is not None else ''}"
+    )
     assert r.status_code == 200, f"demo fault injection failed: {r.status_code} {r.text[:300]}"
     assert r.json()["kind"] == "pdu_overload"
 

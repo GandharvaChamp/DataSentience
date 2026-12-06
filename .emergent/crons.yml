@@ -1,0 +1,8 @@
+crons:
+  - name: report-emails
+    description: "Hourly check that emails any scheduled DataSentience reports that are due"
+    cron: "0 * * * *"
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    endpoint: "{{BASE_URL}}/api/cron/reports"
+    method: POST
+    enabled: true
